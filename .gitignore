@@ -1,0 +1,23 @@
+# Everything made from the arcade game stays on your own machine
+build/
+output/
+src/music.h
+*.zip
+*.7z
+*.bin
+*.cue
+*.iso
+*.chd
+*.exe
+*.raw
+*.wav
+*.npz
+*.npy
+*.png
+
+__pycache__/
+*.pyc
+*.o
+*.elf
+.DS_Store
+Thumbs.db
