@@ -631,8 +631,10 @@ def build_psx_sfx_bank(mpcm):
     t_xf = np.linspace(0.0, 1.0, extra, dtype=np.float32)
     eng_c = eng_b[:eng_n].copy(); eng_c[:extra] = eng_c[:extra] * t_xf + eng_b[eng_n:] * (1.0 - t_xf)
     eng_mix = eng_a / np.std(eng_a) + 0.7 * eng_c / np.std(eng_c)
-    # Resample loop cleanly to 8176 samples (292 * 28, multiple of 28!)
-    eng_len = 292 * 28
+    # The whole loop at its own length (22,321 samples, to the nearest 28), so that audio.c can play it at the
+    # rates of the arcade as they are. Squeezed shorter, it would sound that much higher.
+    eng_len = (eng_n // 28) * 28
+    assert abs(eng_len / eng_n - 1.0) < 0.002
     eng_w = np.fft.irfft(np.fft.rfft(eng_mix), eng_len).astype(np.float32)
     eng_w = eng_w / (float(np.max(np.abs(eng_w))) or 1.0) * 0.85
 

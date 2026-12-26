@@ -163,7 +163,7 @@ void audio_update(int racing) {
 
     int32_t hz = engine_hz(p->rpm);
     s_engine_hz += (hz - s_engine_hz) >> 2;
-    int32_t vol = p->crash_t > 0 ? 0x0800 : 0x1500 + p->rpm;
+    int32_t vol = p->crash_t > 0 ? 0x0C00 : 0x1E00 + (p->rpm * 3) / 2;
     SpuSetVoicePitch(CH_ENGINE, KHZ(s_engine_hz));
     SpuSetVoiceVolume(CH_ENGINE, vol, vol);
 
@@ -184,7 +184,7 @@ void audio_update(int racing) {
         int32_t d = absi(wrap_ds(c->s - p->s)) >> 8;
         if (d < best) { best = d; lat = (c->lat - p->lat) >> 8; rv = c->v; }
     }
-    int32_t near = ((700 - best) * 0x1000) / 700;
+    int32_t near = ((700 - best) * 0x1700) / 700;
     s_rival_vol += (near - s_rival_vol) >> 3;
     int32_t pan = clampi(lat, -100, 100);
     SpuSetVoicePitch(CH_RIVAL, KHZ(17000 + (rv >> 8) * 150));
