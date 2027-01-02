@@ -141,6 +141,7 @@ typedef struct {
     int32_t on_grass, off_grass_t, skidding, braking, scraping;
     int32_t lap;            /* 0 until the start line is crossed */
     int32_t yaw, roll, pitch;   /* how the body sits, 1/4096 turn << 4 */
+    int32_t jolt;               /* ticks left of a blow */
 } PlayerCar;
 
 typedef struct {
@@ -148,6 +149,7 @@ typedef struct {
     int32_t lap;
     int16_t target_lat, cooldown;
     int16_t livery, yaw;
+    int16_t roll, hit;          /* leaning; ticks left of swinging after a blow */
 } RivalCar;
 
 typedef struct { int32_t s, lat, v; int16_t vl, t; } ConeState;     /* t: ticks since it was hit, 0 = standing */
@@ -230,7 +232,7 @@ void render_begin_frame(void);
 void render_scene(void);
 void render_end_frame(void);
 void render_reset_effects(void);
-void render_puff(int32_t s, int32_t lat, int kind);
+void render_puff(int32_t s, int32_t lat, int32_t v, int kind);     /* v: speed of the car that makes it */
 uint32_t *render_hud_ot(int layer);             /* 0 = in front */
 uint8_t  *render_alloc(int bytes);
 int32_t   crash_lift(int32_t t);

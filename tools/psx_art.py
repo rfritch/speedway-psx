@@ -291,13 +291,13 @@ def build_sky(path):
     out[:, :32] = a[:, :32] * x + a[:, 512:] * (1 - x)
     yy = np.linspace(0, 1, HOR)[:, None]
     white = np.clip((out.min(-1) - 120) / 110, 0, 1)[..., None]
-    deep = np.stack(np.broadcast_arrays(8 + 66 * yy ** 1.8, 58 + 112 * yy ** 1.4, 214 + 34 * yy), -1)
-    sky = (out * 0.35 + deep * 0.65) * (1 - white) + np.clip(out * 1.10 + 10, 0, 255) * white
+    deep = np.stack(np.broadcast_arrays(14 + 62 * yy ** 1.8, 66 + 108 * yy ** 1.4, 250 + 2 * yy), -1)
+    sky = (out * 0.18 + deep * 0.82) * (1 - white) + np.clip(out * 1.10 + 10, 0, 255) * white
     hills = np.clip((np.arange(HOR) - 78) / 8.0, 0, 1)[:, None, None]
     out = sky * (1 - hills) + np.clip(out * 0.95, 0, 255) * hills
     full = np.zeros((H, W, 3), np.float32)
     full[:HOR] = out
-    full[HOR:] = np.array([84.0, 104.0, 80.0])       # between grass and asphalt: shows in hairline gaps
+    full[HOR:] = np.array([128.0, 136.0, 130.0])       # between grass and asphalt: shows in hairline gaps
     img = Image.fromarray(np.clip(full, 0, 255).astype(np.uint8))
     q = img.quantize(250, method=Image.Quantize.MEDIANCUT, kmeans=3)
     p = np.array(q.getpalette()[:750], int).reshape(-1, 3)
@@ -386,4 +386,4 @@ def build_shadow():
     d = np.minimum((1 - dx) * 15.5, (1 - dy) * 31.5)
     corner = np.hypot(np.maximum(dx * 15.5 - 9, 0), np.maximum(dy * 31.5 - 25, 0))
     d = np.minimum(d, 6.5 - corner)
-    return np.clip(d * 3.4, 0, 15).astype(np.uint8), grey_clut(78, (1.0, 0.98, 0.92))
+    return np.clip(d * 5.5, 0, 15).astype(np.uint8), grey_clut(126)

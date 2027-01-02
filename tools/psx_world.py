@@ -598,12 +598,35 @@ def glass_picture(straps):
     return np.clip(img, 0, 255).astype(np.uint8)
 
 
+def wheel_picture():
+    """Tyre, and a rim with five spokes, as on the arcade cars."""
+    y, x = np.mgrid[0:32, 0:32] - 15.5
+    d, a = np.hypot(x, y), np.arctan2(y, x)
+    img = np.zeros((32, 32, 3)) + [20, 20, 23]
+    img[(d < 15.5) & (d > 13.2)] = [34, 34, 38]
+    spoke = np.abs((a * 5 / (2 * math.pi)) % 1.0 - 0.5) < 0.24
+    img[(d < 10) & spoke] = [112, 114, 122]
+    img[(d < 10) & ~spoke] = [34, 35, 40]
+    img[(d < 10.4) & (d > 8.6)] = [142, 144, 152]
+    img[d < 3.2] = [156, 158, 166]
+    img[d < 1.3] = [60, 60, 66]
+    return img.astype(np.uint8), d < 15.8
+
+
 def build_car(body, wheels, tx, sheets, player):
     """Prepares one car; corners stay in arcade metres until the textures are placed."""
     items = []
-    sun = np.array([0.35, 0.88, -0.32]); sun /= np.linalg.norm(sun)
+    # Measured on the arcade game's own car: full light from above and a little from the left, upright faces at less than half
+    sun = np.array([-0.34, 0.92, 0.10]); sun /= np.linalg.norm(sun)
 
     def face(vs, nrm, uvs, hdr, wheel):
+        if hdr == "wheel":
+            if "wheel" not in tx.art:
+                idx, cl = pv.quantize16(*wheel_picture())
+                tx.art["wheel"] = dict(idx=idx, at=None, clut=cl, name="wheel", scale=1.0, use=1e9)
+            q = [np.array([*map(float, v), *map(float, u)]) for v, u in zip(vs, uvs)]
+            items.append((q, tx.art["wheel"], tx.art["wheel"]["clut"], (128, 128, 128), nrm, 1))
+            return
         h0, cb = hdr[0], (hdr[3] >> 6) & 0x3FF
         textured, trn = bool(h0 & 0x4000) and not wheel, 1 if h0 & 0x2000 else 0
         hi = max(v[1] for v in vs)
@@ -620,11 +643,13 @@ def build_car(body, wheels, tx, sheets, player):
         col = tx.pal[cb].copy()
         if player and not wheel:
             if col[1] > 200 and col[0] < 40: col = np.array([0.0, 158.0, 84.0])
-            elif col.min() > 200 and hi < 0.56: col = col * 0.62
         if wheel:
-            col = np.array([30.0, 32.0, 38.0]) if abs(nrm[0]) < 0.68 else np.array([84.0, 88.0, 96.0])
+            col = np.array([30.0, 30.0, 34.0])
         nl = float(np.linalg.norm(nrm))
-        shd = min(1.2, 0.74 + 0.46 * abs(float(np.dot(np.array(nrm) / max(nl, 1e-5), sun)))) if nl > 1e-4 else 0.98
+        out = -np.array(nrm) / max(nl, 1e-5)                                # the ROM's normals point inwards
+        shd = 0.50 + 0.64 * max(0.0, float(out @ sun)) if nl > 1e-4 else 0.98
+        if out[1] < -0.12: shd = 0.50 + 0.40 * max(-0.5, float(out[1]))      # under the bumpers and sills
+        if wheel: shd = 1.0
         art = clut = None
         div = 1
         q = [np.array([*map(float, v), 0.0, 0.0]) for v in vs]
@@ -639,7 +664,7 @@ def build_car(body, wheels, tx, sheets, player):
             tx.pal[cb] = save
             for p, u in zip(q, uvs):
                 p[3], p[4] = u[0] / div, u[1] / div
-            lum = max(72, min(160, int(round(128 * shd))))
+            lum = max(36, min(160, int(round(128 * shd))))
             col = (lum, lum, lum)
         else:
             col = np.clip(col * shd, 0, 255)
@@ -722,6 +747,14 @@ def far_car(mesh, flat_vram, angle):
     W, H = FAR_W * ss, FAR_H * ss
     f = FAR_PX * ss * d
     img, msk = pv.draw(cam, F, n, uv, tex, col, flat_vram, W, H, f, W / 2, H - 2.2 * FAR_PX * ss - 2, near=1.0)
+    # its shadow, or it would float: the ground under the car, in near black
+    G = np.array([(-0.86, 0, -2.3), (0.86, 0, -2.3), (0.86, 0, 2.3), (-0.86, 0, 2.3)], float)
+    gx, gz = W / 2 + f * (G[:, 0] * c + G[:, 2] * s) / (d - G[:, 0] * s + G[:, 2] * c), d - G[:, 0] * s + G[:, 2] * c
+    gy = H - 2.2 * FAR_PX * ss - 2 + f * 2.2 / gz
+    yy, xx = np.mgrid[0:H, 0:W] + 0.5
+    side = np.array([(gx[(k + 1) % 4] - gx[k]) * (yy - gy[k]) - (gy[(k + 1) % 4] - gy[k]) * (xx - gx[k]) for k in range(4)])
+    under = ((side >= 0).all(0) | (side <= 0).all(0)) & ~(msk > 0)
+    img, msk = np.where(under[..., None], 26, img), (msk > 0) | under
     m = msk.reshape(FAR_H, ss, FAR_W, ss).mean((1, 3))
     rgb = (img * msk[..., None]).reshape(FAR_H, ss, FAR_W, ss, 3).mean((1, 3)) / np.maximum(m, 1e-3)[..., None]
     return np.clip(rgb * 1.08, 0, 255).astype(np.uint8), m > 0.4

@@ -12,10 +12,11 @@
  * the error is a pixel or two, and cut off at the near limit instead of vanishing. */
 
 #ifndef CLEAR_RGB
-#define CLEAR_RGB   112, 114, 118
+#define CLEAR_RGB   142, 144, 147
 #endif
 #define PACKET_BYTES 163840
-#define GTE_H       220
+#define GTE_H       220         /* at rest; the view widens with speed */
+#define GTE_H_FAST  198         /* the sides of the view in the tests below are worked out for this one */
 #define CX          (SCREEN_W / 2)
 #define CY          98
 #define NEAR_Z      112         /* nearer than H/2 the GTE cannot divide */
@@ -62,6 +63,8 @@ typedef struct {                /* axes as rows, 16384 = 1.0; position 1/4096 m 
 static Camera s_cam;
 static int32_t s_cam_lat;       /* follows the car across the road */
 static int     s_cam_was = -1;
+static int32_t s_h = GTE_H;         /* distance of the screen, now */
+static int32_t s_swing, s_swing_v;  /* the camera swings round the car on a spring: 65536 = one turn, << 8 */
 
 /* ------------------------------------------------------------------------------------------------ setup */
 void render_init(void) {
@@ -203,14 +206,36 @@ static void set_camera(void) {
         { 0, 5700, 420 }, { 9000, 6900, 700 }, { 33000, 9750, 623 }, { 47000, 13600, 1000 },
     };
     Spot c;
-    int32_t want = (view >= CAM_CHASE) ? (p->lat * 7) >> 3 : p->lat;
+    int chase = (view >= CAM_CHASE);
+    int32_t want = chase ? (p->lat * 7) >> 3 : p->lat;
     static int32_t s_tick = 0;
     int32_t dt = g_game.tick - s_tick;
     s_tick = g_game.tick;
-    if (view != s_cam_was || dt > 8 || dt < 0) { s_cam_lat = want; s_cam_was = view; }
-    for (; dt > 0; dt--) s_cam_lat += ((want - s_cam_lat) * 13) >> 6;
-    int32_t s = (p->s - rig[view].back) & (TRACK_LEN_FP - 1);
-    track_spot(s, s_cam_lat, &c);
+    int32_t h = GTE_H - clampi(((p->v - FP(36)) * (GTE_H - GTE_H_FAST)) / FP(38), 0, GTE_H - GTE_H_FAST);
+    if (view != s_cam_was || dt > 8 || dt < 0) { s_cam_lat = want; s_cam_was = view; s_swing = s_swing_v = 0; s_h = h; }
+    /* The camera comes round after the car, late and a little too far, like something on a rope: that is what shows the
+       tail stepping out. */
+    int32_t round = chase ? clampi((p->yaw * 3) >> 4, -900, 900) * 256 : 0;
+    for (; dt > 0; dt--) {
+        s_cam_lat += ((want - s_cam_lat) * (chase ? 9 : 13)) >> 6;
+        s_swing_v += ((round - s_swing) >> 7) - ((s_swing_v * 3) >> 5);
+        s_swing = clampi(s_swing + s_swing_v, -1200 * 256, 1200 * 256);
+    }
+    s_h += clampi(h - s_h, -1, 1);
+    gte_SetGeomScreen(s_h);
+    int32_t back = chase ? (rig[view].back * s_h) / GTE_H : rig[view].back;     /* closer as it widens: the car stays as big */
+    int32_t s = (p->s - back) & (TRACK_LEN_FP - 1);
+    int32_t turn = s_swing >> 8, cw = fx_cos(turn >> 4), sw = fx_sin(turn >> 4);
+    int32_t aside = chase ? (((back * 97) >> 7) * sw) >> 12 : 0;    /* round the car: 1/65536 node = 0.757 / 4096 m */
+    track_spot(s, s_cam_lat - aside, &c);
+    if (turn && chase) {
+        int32_t *t = &c.tx, *r = &c.rx;
+        for (int i = 0; i < 3; i++) {
+            int32_t a = t[i], b = r[i];
+            t[i] = (a * cw + b * sw) >> 12; r[i] = (b * cw - a * sw) >> 12;
+        }
+        c.yaw += turn;
+    }
 
     /* level the horizon most of the way: 5/16 of the banking is left */
     int32_t hl = (int32_t)isqrt((uint32_t)(c.tx * c.tx + c.tz * c.tz));
@@ -237,6 +262,7 @@ static void set_camera(void) {
     s_cam.m[2][2] = (fz * cp + dz * sp) >> 14;
 
     int32_t up = rig[view].up;
+    if (p->jolt > 0) up += ((g_game.tick & 2) ? 1 : -1) * p->jolt * (chase ? 34 : 20);
     if (view < CAM_CHASE && p->v > FP(20)) up += ((g_game.tick & 2) ? 60 : 0) * (p->on_grass ? 2 : (p->scraping ? 1 : 0));
     s_cam.x = c.px + ((c.ux * up) >> 14);
     s_cam.y = c.py + ((c.uy * up) >> 14);
@@ -306,7 +332,7 @@ static inline uint32_t *emit(const Poly *wp, uint32_t *pk, uint32_t *ot, uint32_
 }
 
 /* Texture error allowed, in pixels * 4 or so: road markings show it, rock and concrete hardly do */
-#define TEX_ERROR(wp) ((POLY_LAYER((wp)->win) == LAYER_ROAD || POLY_LAYER((wp)->win) == LAYER_PAINT) ? 10 : 20)
+#define TEX_ERROR(wp) ((POLY_LAYER((wp)->win) == LAYER_ROAD || POLY_LAYER((wp)->win) == LAYER_PAINT) ? 11 : 26)
 #define MAX_CAREFUL 320
 static const Poly *s_careful[MAX_CAREFUL];
 static int s_num_careful;
@@ -377,7 +403,7 @@ static inline void middle(Corner *o, const Corner *a, const Corner *b) {
 }
 
 static uint32_t project(int32_t x, int32_t y, int32_t z) {
-    int32_t sx = clampi(CX + (x * GTE_H) / z, -350, 670), sy = clampi(CY + (y * GTE_H) / z, -127, 382);
+    int32_t sx = clampi(CX + (x * s_h) / z, -350, 670), sy = clampi(CY + (y * s_h) / z, -127, 382);
     return ((uint32_t)sy << 16) | (sx & 0xFFFF);
 }
 
@@ -432,12 +458,12 @@ static void split(const Poly *wp, const Corner *a, const Corner *b, const Corner
     if (zmax < NEAR_Z) return;
     /* outside one side of the view? */
     {
-        int32_t az = a->z * 8, bz = b->z * 8, cz = c->z * 8, dz = d->z * 8;
+        int32_t az = a->z * 9, bz = b->z * 9, cz = c->z * 9, dz = d->z * 9;
         int32_t ax = a->x * 11, bx = b->x * 11, cx = c->x * 11, dx = d->x * 11;
         if (((ax + az) & (bx + bz) & (cx + cz) & (dx + dz)) < 0) return;
         if (((az - ax) & (bz - bx) & (cz - cx) & (dz - dx)) < 0) return;
-        if (((a->z * 71 - a->y * 110) & (b->z * 71 - b->y * 110) & (c->z * 71 - c->y * 110) & (d->z * 71 - d->y * 110)) < 0) return;
-        if (((a->z * 49 + a->y * 110) & (b->z * 49 + b->y * 110) & (c->z * 49 + c->y * 110) & (d->z * 49 + d->y * 110)) < 0) return;
+        if (((a->z * 79 - a->y * 110) & (b->z * 79 - b->y * 110) & (c->z * 79 - c->y * 110) & (d->z * 79 - d->y * 110)) < 0) return;
+        if (((a->z * 55 + a->y * 110) & (b->z * 55 + b->y * 110) & (c->z * 55 + c->y * 110) & (d->z * 55 + d->y * 110)) < 0) return;
     }
     if (zmin >= NEAR_Z) {
         STORED();
@@ -528,24 +554,25 @@ static void picture_quad(uint32_t *ot, uint32_t code, uint32_t tpage, uint32_t c
 static void draw_sky(void) {
     int32_t dx = s_cam.m[0][1], dy = s_cam.m[1][1], dz = s_cam.m[2][1];     /* straight down, seen by the camera */
     if (dy < 4096) dy = 4096;
-    int32_t hy = CY - (GTE_H * dz) / dy;                    /* horizon below the middle of the screen */
+    int32_t hy = CY - (s_h * dz) / dy;                      /* horizon below the middle of the screen */
+    dx = (dx * s_h) / GTE_H; dy = (dy * s_h) / GTE_H;       /* the panorama is measured for the view at rest */
     int32_t ex = dy, ey = -dx;                              /* along the horizon; (dx, dy) points down */
 #define PX(t, d) (CX + (((t) * ex + (d) * dx) >> 14))
 #define PY(t, d) (hy + (((t) * ey + (d) * dy) >> 14))
     int32_t pos = (s_cam.yaw * 1382) >> 16;                 /* 1382 pixels for a full turn */
 
-    for (int32_t k = (pos - 190) * 10 / 1152 - 1; k <= (pos + 190) * 10 / 1152; k++) {
+    for (int32_t k = (pos - 212) * 10 / 1152 - 1; k <= (pos + 212) * 10 / 1152; k++) {
         int32_t t0 = (k * 1152) / 10 - pos, t1 = ((k + 1) * 1152) / 10 - pos;
-        if (t1 < -190 || t0 > 190) continue;
+        if (t1 < -212 || t0 > 212) continue;
         int32_t p[8] = { PX(t0, -101), PY(t0, -101), PX(t1, -101), PY(t1, -101), PX(t0, 14), PY(t0, 14), PX(t1, 14), PY(t1, 14) };
         int page = k & 3;
         picture_quad(s_ot + OT_SKY, 0x2D808080, getTPage(1, 0, SKY_VRAM_X + page * 64, SKY_VRAM_Y), g_course.hdr->sky_clut,
                      0, 0, 127, 127, p);
     }
-    int32_t top[8] = { PX(-200, -240), PY(-200, -240), PX(200, -240), PY(200, -240), PX(-200, -100), PY(-200, -100), PX(200, -100), PY(200, -100) };
-    flat_quad(s_ot + OT_SKY + 1, 8 | (57 << 8) | (204 << 16), top);
-    int32_t low[8] = { PX(-200, 12), PY(-200, 12), PX(200, 12), PY(200, 12), PX(-200, 22), PY(-200, 22), PX(200, 22), PY(200, 22) };
-    flat_quad(s_ot + OT_SKY + 1, 84 | (104 << 8) | (80 << 16), low);
+    int32_t top[8] = { PX(-225, -265), PY(-225, -265), PX(225, -265), PY(225, -265), PX(-225, -100), PY(-225, -100), PX(225, -100), PY(225, -100) };
+    flat_quad(s_ot + OT_SKY + 1, 16 | (66 << 8) | (250 << 16), top);
+    int32_t low[8] = { PX(-225, 12), PY(-225, 12), PX(225, 12), PY(225, 12), PX(-225, 24), PY(-225, 24), PX(225, 24), PY(225, 24) };
+    flat_quad(s_ot + OT_SKY + 1, 128 | (136 << 8) | (130 << 16), low);
 
     /* the snow-capped mountain beyond the back straight */
     int32_t a = (int16_t)(uint16_t)(s_cam.yaw - 36864);     /* 65536 * (-157.5 / 360) */
@@ -575,7 +602,7 @@ static void draw_model(int mesh, const int32_t *at, const int32_t *axes, int32_t
     to_camera(at[0] + ((axes[6] * lift) >> 14), at[1] + ((axes[7] * lift) >> 14), at[2] + ((axes[8] * lift) >> 14), 19, c);
     int32_t reach = 3 * CAR_SCALE;
     if (c[2] < -reach || c[2] > 60 * CAR_SCALE) return;
-    if (absi(c[0]) - reach * 2 > ((c[2] + reach) * 8) / 11) return;
+    if (absi(c[0]) - reach * 2 > ((c[2] + reach) * 9) / 11) return;
     for (int i = 0; i < 3; i++) {
         const int32_t *q = s_cam.m[i];
         m.m[i][0] = (int16_t)((q[0] * axes[3] + q[1] * axes[4] + q[2] * axes[5]) >> 16);
@@ -688,12 +715,14 @@ static void draw_rival(const RivalCar *r) {
     int32_t c[3], ax[9];
     track_spot(r->s, r->lat, &s);
     to_camera(s.px, s.py, s.pz, 20, c);
-    if (c[2] < -200 || absi(c[0]) - 400 > (c[2] * 8) / 11) return;
+    if (c[2] < -200 || absi(c[0]) - 400 > (c[2] * 9) / 11) return;
     if (c[2] < s_model_dist * 64) {
         s_models++;
-        turn_axes(&s, r->yaw, 0, 0, ax);
-        draw_shadow(&s, ax, 4200, 10500);
-        draw_model(1 + r->livery, &s.px, ax, 0);
+        int32_t yaw = r->yaw + (r->hit ? (fx_sin(r->hit * 300) * r->hit) >> 7 : 0);     /* struck: the tail wags and settles */
+        turn_axes(&s, yaw, 0, 0, ax);
+        draw_shadow(&s, ax, 3900, 9700);
+        turn_axes(&s, yaw, r->roll, 0, ax);
+        draw_model(1 + r->livery, &s.px, ax, (((g_game.tick >> 1) + r->livery * 3) & 7) == 0 ? 60 : 0);
         return;
     }
     /* far away: one of seven little pictures by the angle we see it from */
@@ -703,8 +732,8 @@ static void draw_rival(const RivalCar *r) {
     int32_t angle = ahead > 0 ? (absi(side) * 57) / ahead : 90;     /* degrees, near enough */
     int view = angle > 90 ? 6 : (angle + 7) / 15;
     const Sprite *q = &g_course.sprites[SPR_CARS + r->livery * FAR_VIEWS + view];
-    int32_t x = CX + (c[0] * GTE_H) / c[2], y = CY + (c[1] * GTE_H) / c[2];
-    int32_t w = (353 * GTE_H / 2) / c[2], h = (177 * GTE_H) / c[2];     /* 5.5 x 2.8 m */
+    int32_t x = CX + (c[0] * s_h) / c[2], y = CY + (c[1] * s_h) / c[2];
+    int32_t w = (353 * s_h / 2) / c[2], h = (177 * s_h) / c[2];     /* 5.5 x 2.8 m */
     if (h < 3) h = 3;
     if (w < 3) w = 3;
     int32_t p[8] = { x - w, y - h, x + w, y - h, x - w, y + 1, x + w, y + 1 };
@@ -729,7 +758,7 @@ static void draw_player(void) {
     track_spot(p->s, p->lat, &s);
     if (p->crash_t > 0) {
         turn_axes(&s, p->yaw, 0, 0, ax);
-        draw_shadow(&s, ax, 4400, 10500);
+        draw_shadow(&s, ax, 4100, 10100);
         int32_t t = p->crash_t;
         turn_axes(&s, p->yaw, -p->crash_dir * ((t * 131072) / CRASH_LEN), 0, ax);
         /* the car turns about its middle, not about the road */
@@ -738,10 +767,16 @@ static void draw_player(void) {
         draw_model(0, &s.px, ax, -half);
         return;
     }
-    turn_axes(&s, p->yaw, p->roll, p->pitch, ax);
-    int32_t shake = 0;
-    if (p->v > FP(24)) shake = (p->on_grass || p->scraping) ? ((g_game.tick & 2) ? 130 : 0) : ((g_game.tick & 7) == 0 ? 30 : 0);
-    draw_shadow(&s, ax, 4400, 10500);
+    turn_axes(&s, p->yaw, 0, 0, ax);
+    draw_shadow(&s, ax, 4000, 9700);                /* stays flat on the road while the body moves above it */
+    /* the springs at work: small, uneven, and growing with speed */
+    static const int8_t bump[16] = { 0, 5, 2, -4, 7, 1, -6, 3, 0, -3, 8, -1, 4, -7, 2, -2 };
+    int k = g_game.tick >> 1;
+    int32_t fast = clampi((p->v - FP(24)) >> 8, 0, 50) * ((p->on_grass || p->scraping) ? 3 : 1);
+    int32_t shake = (absi(bump[k & 15]) * fast) >> 2;
+    int32_t roll = p->roll + ((bump[(k * 3) & 15] * fast) >> 3), pitch = p->pitch + ((bump[(k * 5 + 7) & 15] * fast) >> 4);
+    if (p->jolt > 0) { roll += ((p->jolt & 2) ? 30 : -30) * p->jolt; shake += p->jolt * 14; }
+    turn_axes(&s, p->yaw, roll, pitch, ax);
     draw_model(0, &s.px, ax, shake);
 }
 
@@ -793,7 +828,7 @@ static void draw_prop(int mesh, int32_t x, int32_t y, int32_t z, uint32_t yaw, u
     int32_t c[3], w[3][3];
     to_camera(x << 8, -y * 256, z << 8, 20, c);
     if (far) {                  /* 0: a model in course coordinates, its origin says nothing about where it is */
-        if (c[2] < -(20 << 6) || c[2] > (far << 6) || absi(c[0]) - (24 << 6) > (c[2] * 8) / 11 + (20 << 6)) return;
+        if (c[2] < -(20 << 6) || c[2] > (far << 6) || absi(c[0]) - (24 << 6) > (c[2] * 9) / 11 + (20 << 6)) return;
     }
     int32_t cy = fx_cos((int32_t)yaw >> 4), sy = fx_sin((int32_t)yaw >> 4), ct = fx_cos((int32_t)turn >> 4), st = fx_sin((int32_t)turn >> 4);
     /* columns: where the model's right, down and depth go; clockwise by turn, then round the upright */
@@ -851,8 +886,8 @@ static void draw_props(void) {
 }
 
 /* ---------------------------------------------------------------------------------- smoke, sparks, rubber */
-typedef struct { int32_t x, y, z; int16_t born, kind; } Puff;       /* 1/4096 m */
-#define MAX_PUFFS 24
+typedef struct { int32_t s, lat, v; int16_t born, kind; } Puff;    /* drags along behind the car that made it */
+#define MAX_PUFFS 32
 #define PUFF_LIFE 40
 static Puff s_puffs[MAX_PUFFS];
 static int  s_next_puff = 0;
@@ -870,19 +905,17 @@ void render_reset_effects(void) {
     s_cam_was = -1;
 }
 
-void render_puff(int32_t s, int32_t lat, int kind) {
-    Spot q;
-    track_spot(s & (TRACK_LEN_FP - 1), lat, &q);
+void render_puff(int32_t s, int32_t lat, int32_t v, int kind) {
     Puff *f = &s_puffs[s_next_puff];
     s_next_puff = (s_next_puff + 1) % MAX_PUFFS;
-    f->x = q.px; f->y = q.py; f->z = q.pz;
+    f->s = s; f->lat = lat; f->v = v;
     f->born = (int16_t)g_game.tick;
     f->kind = (int16_t)(kind + 1);
 }
 
 static void sprite_at(const int32_t *c, int spr, int32_t size, uint32_t rgb, int32_t nearer) {
     if (c[2] < NEAR_Z + 40) return;
-    int32_t x = CX + (c[0] * GTE_H) / c[2], y = CY + (c[1] * GTE_H) / c[2], w = (size * GTE_H) / c[2];
+    int32_t x = CX + (c[0] * s_h) / c[2], y = CY + (c[1] * s_h) / c[2], w = (size * s_h) / c[2];
     if (x < -300 || x > 600 || y < -100 || y > 340) return;
     const Sprite *q = &g_course.sprites[spr];
     int32_t p[8] = { x - w, y - w, x + w, y - w, x - w, y + w, x + w, y + w };
@@ -898,22 +931,30 @@ static void draw_puffs(void) {
         if (!f->kind) continue;
         int32_t age = (int16_t)((int16_t)g_game.tick - f->born);
         if (age < 0 || age >= PUFF_LIFE) { f->kind = 0; continue; }
-        int32_t c[3], fade = 128 - (age * 128) / PUFF_LIFE;
-        to_camera(f->x, f->y - 1000 - age * 90, f->z, 20, c);
+        int32_t c[3], fade = 60 - (age * 60) / PUFF_LIFE;
+        Spot q;
+        track_spot((f->s + ((f->v * 25) >> 6) * age) & (TRACK_LEN_FP - 1), f->lat, &q);     /* at 25/27 of its speed */
+        int32_t up = 900 + age * 75;
+        to_camera(q.px + ((q.ux * up) >> 14), q.py + ((q.uy * up) >> 14), q.pz + ((q.uz * up) >> 14), 20, c);
         uint32_t rgb = (f->kind == 2) ? (uint32_t)(fade | ((fade * 13 / 16) << 8) | ((fade / 2) << 16))
-                                      : (uint32_t)(fade | (fade << 8) | (fade << 16));
-        sprite_at(c, SPR_SMOKE, 26 + age * 3, rgb, 6);
+                                      : (uint32_t)(fade | (fade << 8) | ((fade + (fade >> 3)) << 16));
+        sprite_at(c, SPR_SMOKE, 22 + age * 2, rgb, 6);
     }
 }
 
 static void draw_sparks(void) {
     const PlayerCar *p = &g_game.p;
     if (p->spark_t <= 0) return;
-    Spot s;
-    int32_t c[3];
-    track_spot(p->s + ((g_game.tick * 1733) & 8191) - 4096, p->lat + p->spark_side * FP(15), &s);
-    to_camera(s.px + ((s.ux * 1800) >> 14), s.py + ((s.uy * 1800) >> 14), s.pz + ((s.uz * 1800) >> 14), 20, c);
-    sprite_at(c, SPR_SPARK, (g_game.tick & 1) ? 52 : 36, 0x808080, 12);
+    for (int i = 0; i < (p->jolt > 0 ? 4 : 2); i++) {       /* a shower after a blow, a pair from scraping */
+        Spot s;
+        int32_t c[3];
+        uint32_t r = (uint32_t)((g_game.tick >> 1) * 4 + i) * 2654435761u;
+        int32_t up = 900 + ((r >> 8) & 2047);
+        track_spot((p->s + (int32_t)((r >> 18) & 8191) - 5200) & (TRACK_LEN_FP - 1),
+                   p->lat + p->spark_side * (FP(15) + (int32_t)((r >> 4) & 1023)), &s);
+        to_camera(s.px + ((s.ux * up) >> 14), s.py + ((s.uy * up) >> 14), s.pz + ((s.uz * up) >> 14), 20, c);
+        sprite_at(c, SPR_SPARK, 22 + (int32_t)((r >> 12) & 31), 0x808080, 12);
+    }
 }
 
 static void lay_rubber(void) {
@@ -922,7 +963,7 @@ static void lay_rubber(void) {
     if (!p->skidding) { s_marking = 0; return; }
     if (s_marking && gone >= 0 && gone < (40 << 8)) return;
     Spot s;
-    track_spot(p->s - (20 << 8), p->lat, &s);
+    track_spot((p->s - (28 << 8)) & (TRACK_LEN_FP - 1), p->lat - ((fx_sin(p->yaw >> 4) * 5600) >> 12), &s);    /* under the rear tyres */
     s_mark = (s_mark + 1) % MAX_MARKS;
     Mark *m = &s_marks[s_mark];
     static const int16_t edge[4] = { -3700, -2700, 2700, 3700 };
@@ -956,7 +997,7 @@ static void draw_rubber(void) {
             if ((xy0 & xy1 & xy2 & xy3) & 0x80008000u) continue;
             int32_t p[8] = { (int16_t)xy0, (int32_t)xy0 >> 16, (int16_t)xy1, (int32_t)xy1 >> 16,
                              (int16_t)xy2, (int32_t)xy2 >> 16, (int16_t)xy3, (int32_t)xy3 >> 16 };
-            picture_quad(s_ot + OT_MARKS + 1, 0x2E606060, q->tpage | (2 << 5), q->clut, u, v, u, v, p);
+            picture_quad(s_ot + OT_MARKS + 1, 0x2E585858, q->tpage | (2 << 5), q->clut, u, v, u, v, p);
         }
     }
 }

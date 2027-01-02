@@ -34,6 +34,9 @@ static inline int32_t approach(int32_t v, int32_t target, int32_t step) {
     return v < target ? target : v;
 }
 
+/* A blow: shakes car and camera */
+static void jolt(int32_t ticks) { if (g_game.p.jolt < ticks) g_game.p.jolt = ticks; }
+
 /* ------------------------------------------------------------------------------------------------ rivals */
 /* The cars in the order they lie along the track, so that each only has to look at the few in front of it */
 static uint8_t s_along[NUM_RIVALS];
@@ -51,7 +54,7 @@ static void init_rivals(int32_t from) {
         c->base_v = FP(50) + (i * 235 * 18) / (NUM_RIVALS - 1);
         c->cooldown = (int16_t)(120 + i * 37);
         c->livery = (int16_t)(i % NUM_LIVERIES);
-        c->yaw = 0;
+        c->yaw = c->roll = c->hit = 0;
         s_along[i] = (uint8_t)i;
     }
 }
@@ -137,6 +140,8 @@ static void step_rivals(int racing, int32_t pace) {
         /* nose into the bend and into the lane change */
         int32_t yaw = (c->lat - was) * 3 + clampi((bend * (c->v >> 8)) >> 4, -500, 500);
         c->yaw += (int16_t)((yaw - c->yaw) >> 3);
+        c->roll += (int16_t)((clampi(-yaw, -420, 420) - c->roll) >> 3);     /* leans out of the bend */
+        if (c->hit > 0) c->hit--;
     }
 }
 
@@ -169,9 +174,13 @@ static void step_contacts(void) {
         if (ds > (90 << 8) && ds < (430 << 8) && al < 24 && c->v > FP(34)) draft = 1;
         if (as >= CAR_LEN || al >= CAR_WIDTH || (p->crash_t > 0 && p->crash_t <= 80)) continue;
 
-        p->spark_t = 7; p->spark_side = (dl >= 0) ? 1 : -1;
-        if (p->knock_wait == 0) { p->knocks++; p->knock_wait = 40; }
-        if (s_wall_cd == 0 && g_game.mode != MODE_ATTRACT) { audio_play(SFX_WALL_HIT, 70); s_wall_cd = 22; }
+        int beside = (CAR_WIDTH - al <= ((CAR_LEN - as) * 3) >> 10);
+        /* the blow itself, not the rubbing or pushing that follows */
+        int fresh = (p->knock_wait == 0 && (beside || absi(p->v - c->v) > FP(3)));
+        p->spark_side = (dl >= 0) ? 1 : -1;
+        if (p->spark_t < 7) p->spark_t = 7;
+        if (fresh) { p->knocks++; p->knock_wait = 40; p->spark_t = 18; c->hit = 40; jolt(16); }
+        if (s_wall_cd == 0 && g_game.mode != MODE_ATTRACT) { audio_play(SFX_WALL_HIT, fresh ? 120 : 64); s_wall_cd = 22; }
         int32_t over_l = CAR_WIDTH - al, over_s = ((CAR_LEN - as) * 3) >> 10;
         if (over_l <= over_s) {
             /* side by side: push both cars apart, a little every tick so that nothing jumps */
@@ -180,7 +189,8 @@ static void step_contacts(void) {
             p->lat -= dir * half;
             c->lat += dir * half;
             if (p->vl * dir > 0) p->vl = -(p->vl >> 1);
-            p->vl -= dir * 24;
+            p->vl -= dir * (fresh ? 190 : 24);
+            if (fresh) c->lat += dir * 500;
             p->v -= p->v >> 8;
         } else {
             int32_t part = CAR_LEN - as;
@@ -280,6 +290,7 @@ static void crash_start(int side) {
     PlayerCar *p = &g_game.p;
     p->crash_t = 1; p->crash_wait = 480; p->crash_dir = side;
     p->knocks += 4; p->knock_wait = 120;
+    jolt(24);
     audio_play(SFX_CRASH_ROLL, 127);
     s_wall_cd = 90;
 }
@@ -411,14 +422,17 @@ static void step_player(const InputState *in, int32_t pace) {
     if (into && ab >= 26 && p->v > FP(62)) { if (p->corner_time < 130) p->corner_time++; }
     else if (p->corner_time > 0) p->corner_time -= 3;
     int32_t slide = 0;
-    if (p->brake_time > 12)       slide = 6 + (p->brake_time - 12);
+    if (p->brake_time > 10)       slide = 10 + (p->brake_time - 10);
     else if (p->corner_time > 96) slide = 11;
-    if (slide > 34) slide = 34;
+    if (slide > 38) slide = 38;
     if (steer < 0) slide = -slide;
     if (!into) slide = 0;
-    p->drift = approach(p->drift, slide * 16, slide ? 16 : 24);
+    /* bites quickly, and comes back quicker still when steering against it */
+    int against = (p->drift < 0 && steer > 64) || (p->drift > 0 && steer < -64);
+    p->drift = approach(p->drift, slide * 16, slide ? 22 : (against ? 38 : 24));
     if (p->knock_wait > 0) p->knock_wait--;
     if (p->spark_t > 0) p->spark_t--;
+    if (p->jolt > 0) p->jolt--;
 
     /* --- rolling over: no grip, sliding away from the wall and losing speed --- */
     if (p->crash_t > 0) {
@@ -427,7 +441,7 @@ static void step_player(const InputState *in, int32_t pace) {
         p->drift = 0;
         if (p->crash_t == 50 || p->crash_t == 80 || p->crash_t == CRASH_LEN) {      /* touches down */
             p->spark_t = 8; p->spark_side = -p->crash_dir;
-            render_puff(p->s, p->lat - FP(12), 1); render_puff(p->s, p->lat + FP(12), 1);
+            render_puff(p->s, p->lat - FP(12), p->v, 1); render_puff(p->s, p->lat + FP(12), p->v, 1);
             if (p->crash_t == 80) audio_voice(SFX_ARE_YOU_OK);
         }
         if (++p->crash_t > CRASH_LEN) p->crash_t = 0;
@@ -451,16 +465,17 @@ static void step_player(const InputState *in, int32_t pace) {
         if (p->v < 0) p->v = 0;
         p->scraping = 1;
         if (p->v > FP(30)) { p->spark_t = 5; p->spark_side = side; }
+        if (hit > 110 && p->jolt == 0) jolt(hit > 260 ? 18 : 10);
         if (hit > 110 && s_wall_cd == 0 && g_game.mode != MODE_ATTRACT) { audio_play(SFX_WALL_HIT, 110); s_wall_cd = 24; }
         if (hit > 200 && p->knock_wait == 0) { p->knocks++; p->knock_wait = 40; }
     }
 
-    /* --- how the body sits: nose into the slide and the steering, leaning out, dipping under braking --- */
+    /* --- how the body sits: nose into the slide and the steering, leaning out of the bend, dipping under braking --- */
     int32_t yaw = (p->drift * 182) / 16 + clampi((bend * v) >> 10, -3, 3) * 182 + p->vl * 2;
     p->yaw += (yaw - p->yaw) >> 2;
-    int32_t lean = clampi(p->vl + ((bend * v * v) >> 9), -560, 560);
+    int32_t lean = clampi(-(p->vl + ((bend * v * v) >> 9) + p->drift), -860, 860);
     p->roll += (lean - p->roll) >> 3;
-    int32_t dip = clampi((old_v - p->v) * 2, -170, 300);
+    int32_t dip = clampi((old_v - p->v) * 3, -240, 460);
     p->pitch += (dip - p->pitch) >> 3;
 
     /* --- tyre smoke, dust, rubber --- */
@@ -468,11 +483,12 @@ static void step_player(const InputState *in, int32_t pace) {
     int locked = (braking && p->v > FP(38) && racing);
     p->skidding = (!p->on_grass && p->crash_t == 0 && p->v > FP(30) && (sliding || locked));
     if (p->crash_t == 0 && (g_game.tick & 3) == 0) {
+        int32_t tail = p->lat - ((fx_sin(p->yaw >> 4) * 5600) >> 12);       /* where the rear axle has swung to */
         if (sliding || (locked && ab >= 12)) {
-            render_puff(p->s - FP(24), p->lat - FP(13), 0);
-            render_puff(p->s - FP(24), p->lat + FP(13), 0);
+            render_puff(p->s - FP(30), tail - FP(13), p->v, 0);
+            render_puff(p->s - FP(30), tail + FP(13), p->v, 0);
         } else if (p->on_grass && p->v > FP(20)) {
-            render_puff(p->s - FP(24), p->lat + ((g_game.tick & 4) ? FP(13) : -FP(13)), 1);
+            render_puff(p->s - FP(30), tail + ((g_game.tick & 4) ? FP(13) : -FP(13)), p->v, 1);
         }
     }
 

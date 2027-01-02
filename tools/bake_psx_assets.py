@@ -197,10 +197,10 @@ def box_down(a, out_h, out_w):
 def shade_tile(tile, t, col, lumabase, is_trn):
     tf = t.astype(np.float32)
     if tile in ROAD_TILES:
-        val = np.where(tf >= 13.0, 224.0 + (tf - 13.0) * 14.0, 92.0 + 64.0 * (tf / 12.0))
+        val = np.where(tf >= 13.0, 236.0 + (tf - 13.0) * 9.0, 88.0 + 112.0 * (tf / 12.0))
         return np.stack([val * 0.99, val, val * 1.02], axis=-1)
     if tile == GRASS_TILE:
-        return np.array([50.0, 128.0, 44.0], dtype=np.float32) * (0.34 + 1.05 * (tf / 15.0))[..., None]
+        return np.array([50.0, 140.0, 48.0], dtype=np.float32) * (0.34 + 1.05 * (tf / 15.0))[..., None]
     if tile == (0, 1088, 0):
         return np.array([255.0, 255.0, 255.0], dtype=np.float32) * (1.0 - 0.94 * (tf / 15.0))[..., None]
     if tile == (0, 0, 256):
@@ -797,6 +797,12 @@ def load_course(md_u32, dec):
     return cells
 
 
+def wheel_side(x, z, r=0.335):
+    """The outside of a wheel: one square with the picture of psx_world.wheel_picture()."""
+    return ([(x, 2 * r, z - r), (x, 2 * r, z + r), (x, 0.0, z + r), (x, 0.0, z - r)], (-math.copysign(1, x), 0, 0),
+            [(0, 0), (32, 0), (32, 32), (0, 32)], "wheel", 1)
+
+
 def load_cars(md_u32, dec):
     """(body, wheels) of the player's car and the eight opponents."""
     body = dec(0x95FF9D, 0x1EF22E, 0x14A488, 359)
@@ -804,17 +810,15 @@ def load_cars(md_u32, dec):
     wheels = []
     for wx, wz, w in ((-0.49, 1.42, left), (0.49, 1.42, right), (-0.49, -1.36, left), (0.49, -1.36, right)):
         wheels += dec(*w, (wx, 0.34, wz))
+        wheels.append(wheel_side(math.copysign(0.895, wx), wz))
     tyres = []
     for wx, wz in ((-0.68, 1.38), (0.68, 1.38), (-0.68, -1.32), (0.68, -1.32)):
         w, r, top = 0.16, 0.32, 0.60
         sx = wx + math.copysign(w, wx)
-        for dz in (-r, r):
-            tyres.append(([(wx - w, 0.02, wz + dz), (wx + w, 0.02, wz + dz), (wx + w, top, wz + dz), (wx - w, top, wz + dz)],
-                          (0, 0, dz), [(0, 0)] * 4, [0, 0, 0, 0], 1))
-        # the side of the wheel is an octagon
-        c = [(sx, 0.33 + 0.31 * math.sin(a), wz + 0.33 * math.cos(a)) for a in np.arange(8) * math.pi / 4 + math.pi / 8]
-        for q in (c[0:4], [c[0], c[3], c[4], c[7]], c[4:8]):
-            tyres.append((q, (math.copysign(1, wx), 0, 0), [(0, 0)] * 4, [0, 0, 0, 0], 1))
+        for dz in (-r, r):      # normals point inwards, like those in the ROM
+            tyres.append(([(wx - w, 0.0, wz + dz), (wx + w, 0.0, wz + dz), (wx + w, top, wz + dz), (wx - w, top, wz + dz)],
+                          (0, 0, -dz), [(0, 0)] * 4, [0, 0, 0, 0], 1))
+        tyres.append(wheel_side(sx, wz))
     cars = [(body, wheels)]
     for i in (9, 4, 6, 1, 2, 8, 10, 14):
         o = (0x02840014 + i * 0x50 - 0x02000000) // 4
